@@ -73,10 +73,8 @@ test('desktop without Fetch Metadata needs a one-time intent for the exact works
   const { registerRoutes } = await import('../lib/routes.js');
   let handler;
   const selected = [];
-  let localOnly = true;
   registerRoutes({}, {
     gate: { ready: (fn) => { handler = fn; } },
-    getConfig: () => ({ sessions: { localOnly } }),
     gateway: { createLocalSession: async (id) => { selected.push(id); return { sessionId: 'fish-soul-456' }; } },
   });
   async function request(method, raw, site, path = '/sessions/local', media = 'application/json') {
@@ -95,9 +93,6 @@ test('desktop without Fetch Metadata needs a one-time intent for the exact works
     assert.equal((await post(raw, 'same-origin')).status, 400, raw);
   }
   assert.deepEqual(selected, []);
-  localOnly = false;
-  assert.equal((await issue()).status, 409);
-  localOnly = true;
   const permit = await issue();
   assert.equal(permit.status, 200);
   assert.equal(permit.responseHeaders['cache-control'], 'no-store');

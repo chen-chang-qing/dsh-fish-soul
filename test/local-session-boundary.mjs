@@ -60,11 +60,12 @@ test('本地会话不开放平台工具，而且发信及主动开口均拒绝',
 	assert.equal(await dispatchMethods.triggerProactive.call({}, channelId, 'test'), false);
 });
 
-test('新建入口要求隔离配置、核验模型，且标题先于会话挂载', async () => {
+test('新建无需开关，但核验配置与模型，先保护记忆再挂载会话', async () => {
 	process.env.DSH_HOME = tmpHome('local-fish-create-');
 	const db = openDatabase();
 	const events = [];
 	let config = {};
+	let protectedStore = false;
 	let actualBaseURL = 'https://example.net/v1';
 	const ctx = { get(name) {
 		if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'custom', model: 'fixture' }) };
@@ -74,21 +75,23 @@ test('新建入口要求隔离配置、核验模型，且标题先于会话挂�
 	} };
 	const g = {
 		...sessionMethods, ctx, db, bound: new Map(), getConfig: () => config,
+		enableLocalFish: () => { protectedStore = true; },
 		workspacePath: () => 'isolated-workspace',
 		ensureWorkspace: async (path) => ({ path, attachSession: async () => events.push(['attach']) }),
 		agentsService: () => ({ create: async (args) => {
+			assert.equal(protectedStore, true);
 			events.push(['create', args.agentOptions]);
 			return { agent: { id: args.sessionId } };
 		} }),
 		log() {}
 	};
 	try {
-		await assert.rejects(g.createLocalSession(), /隔离的 DSH_HOME/);
-		config = { sessions: { localOnly: true }, qq: { enabled: true } };
-		await assert.rejects(g.createLocalSession(), /未启用外部渠道/);
+		config = { qq: { enabled: true } };
+		await assert.rejects(g.createLocalSession(), /正在用于外部渠道/);
 		config.qq.enabled = false;
 		await assert.rejects(g.createLocalSession(), /须使用本机 IP/);
 		assert.deepEqual(events, []);
+		assert.equal(protectedStore, false);
 		actualBaseURL = 'http://127.0.0.1:8080/v1';
 		const first = await g.createLocalSession();
 		const second = await g.createLocalSession();
