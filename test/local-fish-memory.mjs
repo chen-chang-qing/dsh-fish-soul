@@ -7,7 +7,7 @@ import { ChatJournal, ChatDigester, recordLocalFishTurn } from '../lib/soul-memo
 import { createLocalFishPolicy, enablesExternalFishFeature } from '../lib/local-fish-policy.js';
 import { recallSync } from '../lib/retrieval.js';
 
-test('native local memory stays local when config changes, across restarts, and when importing a legacy session', () => {
+test('desktop memory stays out of messaging platforms across restarts and legacy sessions', () => {
 	process.env.DSH_HOME = tmpHome('fish-native-policy-');
 	let db = openDatabase();
 	const local = createLocalFishPolicy(db);
@@ -20,7 +20,8 @@ test('native local memory stays local when config changes, across restarts, and 
 	const after = createLocalFishPolicy(db);
 	const stored = { sessions: { localOnly: false }, qq: { enabled: true }, tools: { web: { enabled: true } }, proactive: { diary: { qzone: true } } };
 	const safe = after.restrict(stored);
-	assert.equal(safe.sessions.localOnly, true, 'a later config change cannot declassify the memory store');
+	assert.equal(safe.sessions.desktopMemory, true, 'a later config change cannot enable platform sharing');
+	assert.equal(safe.sessions.localOnly, false, 'desktop memory policy does not override model settings');
 	assert.equal(safe.qq.enabled, false);
 	assert.equal(safe.tools.web.enabled, false);
 	assert.equal(safe.proactive.diary.qzone, false);

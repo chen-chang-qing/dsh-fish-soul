@@ -14,10 +14,10 @@ test('本地会话标识不会被解释成 QQ 私聊', () => {
 	assert.equal(sessionChannelOf('group:123'), 'qq-group');
 });
 
-test('创建并登记本地会话时必须指定模型，而不是使用宿主默认值', async () => {
+test('指定聊天模型优先于宿主默认值，不按本机或云端过滤', async () => {
 	process.env.DSH_HOME = tmpHome('local-fish-session-');
 	const db = openDatabase();
-	const selection = { provider: 'test-loopback', model: 'test-fish' };
+	const selection = { provider: 'test-cloud', model: 'test-fish' };
 	try {
 		const calls = [];
 		const ctx = {
@@ -30,13 +30,12 @@ test('创建并登记本地会话时必须指定模型，而不是使用宿主�
 				return { agent: { id: args.sessionId } };
 			} }),
 			setupAgent: async (_ctx, channel) => calls.push(['setup', channel]),
-			modelSelection: () => assert.fail('不得查询宿主默认模型'),
+			chatModelFor: () => selection,
+			modelSelection: () => assert.fail('聊天模型优先，不能查宿主默认模型'),
 			log: () => {}
 		};
 		const local = { channelId: 'dsh-local:sample', chatType: 'private', targetId: 'sample' };
-		await assert.rejects(ctx.createSession(local, 'test-workspace'), /显式模型/);
-		assert.deepEqual(calls, []);
-		const agent = await ctx.createSession(local, 'test-workspace', '', { localModel: selection });
+		const agent = await ctx.createSession(local, 'test-workspace');
 		assert.deepEqual(calls, [['create', selection, agent.id], ['setup', local.channelId], ['attach', agent.id]]);
 		assert.equal(ctx.bound.get(agent.id).channel, 'dsh');
 		assert.deepEqual(listChatSessions(db, 'dsh').map(r => r.session_id), [agent.id]);
@@ -60,21 +59,19 @@ test('本地会话不开放平台工具，而且发信及主动开口均拒绝',
 	assert.equal(await dispatchMethods.triggerProactive.call({}, channelId, 'test'), false);
 });
 
-test('新建无需开关，但核验配置与模型，先保护记忆再挂载会话', async () => {
+test('新建无需开关，跟随宿主默认模型并单独保护桌面记忆', async () => {
 	process.env.DSH_HOME = tmpHome('local-fish-create-');
 	const db = openDatabase();
 	const events = [];
 	let config = {};
 	let protectedStore = false;
-	let actualBaseURL = 'https://example.net/v1';
+	let defaultSelection = { provider: 'cloud', model: 'fixture' };
 	const ctx = { get(name) {
-		if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'custom', model: 'fixture' }) };
+		if (name === 'agentDefaultModel') return { currentSelection: () => defaultSelection };
 		if (name === 'sessionTitle') return { rename: async (_session, title) => events.push(['title', title]) };
-		if (name === 'llm') return { listConfigurableProviders: () => [{ provider: 'custom', declared: true, settingsNs: 'fixture', settingsPath: [] }] };
-		if (name === 'settings') return { describe: () => [{ ns: 'fixture', value: { baseURL: actualBaseURL, models: [{ id: 'fixture' }] } }] };
 	} };
 	const g = {
-		...sessionMethods, ctx, db, bound: new Map(), getConfig: () => config,
+		...sessionMethods, ctx, db, bound: new Map(), getConfig: () => config, chatModelFor: () => null,
 		enableLocalFish: () => { protectedStore = true; },
 		workspacePath: () => 'isolated-workspace',
 		ensureWorkspace: async (path) => ({ path, attachSession: async () => events.push(['attach']) }),
@@ -89,17 +86,18 @@ test('新建无需开关，但核验配置与模型，先保护记忆再挂载�
 		config = { qq: { enabled: true } };
 		await assert.rejects(g.createLocalSession(), /正在用于外部渠道/);
 		config.qq.enabled = false;
-		await assert.rejects(g.createLocalSession(), /须使用本机 IP/);
 		assert.deepEqual(events, []);
 		assert.equal(protectedStore, false);
-		actualBaseURL = 'http://127.0.0.1:8080/v1';
+		config.sessions = { localOnly: true }; // legacy test config must not force local routing
 		const first = await g.createLocalSession();
+		defaultSelection = { provider: 'local', model: 'qwen-local' };
 		const second = await g.createLocalSession();
 		assert.notEqual(first.sessionId, second.sessionId);
 		assert.equal(listChatSessions(db, 'dsh').length, 2);
 		assert.deepEqual(events.slice(0, 3), [
-			['create', { provider: 'custom', model: 'fixture' }], ['title', '鱼 · 本地对话'], ['attach']
+			['create', { provider: 'cloud', model: 'fixture' }], ['title', '鱼 · 本地对话'], ['attach']
 		]);
+		assert.deepEqual(events[3], ['create', { provider: 'local', model: 'qwen-local' }]);
 		const workspace = { path: '/registered/test', attachSession: async (id) => events.push(['selected workspace', id]) };
 		g.registry = () => ({ get: (id) => id === 'workspace-test' ? workspace : undefined });
 		const before = events.length;
