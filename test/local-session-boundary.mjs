@@ -97,5 +97,19 @@ test('新建入口要求隔离配置、核验模型，且标题先于会话挂�
 		assert.deepEqual(events.slice(0, 3), [
 			['create', { provider: 'custom', model: 'fixture' }], ['title', '鱼 · 本地对话'], ['attach']
 		]);
+		const workspace = { path: '/registered/test', attachSession: async (id) => events.push(['selected workspace', id]) };
+		g.registry = () => ({ get: (id) => id === 'workspace-test' ? workspace : undefined });
+		const before = events.length;
+		await assert.rejects(g.createLocalSession('missing-workspace'), /工作区已不存在/);
+		await assert.rejects(g.createLocalSession('/unregistered/path'), /工作区已不存在/);
+		assert.equal(events.length, before, 'invalid selections must not create a session');
+		g.ensureWorkspace = async () => assert.fail('selected workspace must not be recreated or modified');
+		const third = await g.createLocalSession('workspace-test');
+		assert.deepEqual(events.at(-1), ['selected workspace', third.sessionId]);
+		assert.equal(g.bound.get(third.sessionId).workspace_path, '/registered/test');
+		workspace.attachSession = async () => { throw new Error('attach failed'); };
+		await assert.rejects(g.createLocalSession('workspace-test'), /attach failed/);
+		assert.equal(listChatSessions(db, 'dsh').length, 3, 'failed attachment is not registered as a fish session');
+
 	} finally { db.close(); }
 });
