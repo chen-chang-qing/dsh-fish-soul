@@ -47,7 +47,7 @@ test('指定聊天模型优先于宿主默认值，不按本机或云端过滤',
 
 test('本地会话不开放平台工具，而且发信及主动开口均拒绝', async () => {
 	const channelId = 'dsh-local:sample';
-	assert.deepEqual(sessionMethods.allowedTools.call({}, {}, channelId), ['remember', 'recall', 'forget', 'chat_search']);
+	assert.deepEqual(sessionMethods.allowedTools.call({ getConfig: () => ({}) }, {}, channelId), ['remember', 'recall', 'forget', 'chat_search']);
 	assert.equal(sessionMethods.sessionOpenFor.call({}, channelId), false);
 	await assert.rejects(sessionMethods.setupAgent.call({}, {}, channelId), /限制会话工具/);
 	const context = { bound: new Map([
@@ -88,6 +88,7 @@ test('新建无需开关，跟随宿主默认模型并单独保护桌面记忆',
 		config.qq.enabled = false;
 		assert.deepEqual(events, []);
 		assert.equal(protectedStore, false);
+		config.tools = { web: { enabled: true } }; // users can keep search enabled when creating desktop fish
 		config.sessions = { localOnly: true }; // legacy test config must not force local routing
 		const first = await g.createLocalSession();
 		defaultSelection = { provider: 'local', model: 'qwen-local' };

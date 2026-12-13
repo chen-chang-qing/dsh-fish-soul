@@ -23,7 +23,8 @@ test('desktop memory stays out of messaging platforms across restarts and legacy
 	assert.equal(safe.sessions.desktopMemory, true, 'a later config change cannot enable platform sharing');
 	assert.equal(safe.sessions.localOnly, false, 'desktop memory policy does not override model settings');
 	assert.equal(safe.qq.enabled, false);
-	assert.equal(safe.tools.web.enabled, false);
+	assert.equal(safe.tools.web.enabled, true, 'search is independent of platform sharing');
+	assert.equal(enablesExternalFishFeature({}, { tools: { web: { enabled: true } } }), false);
 	assert.equal(safe.proactive.diary.qzone, false);
 	assert.equal(stored.qq.enabled, true, 'do not rewrite settings');
 	db.close();
@@ -100,4 +101,100 @@ test('only completed local fish turns are queued, then digested and recalled aft
 	const hits = recallSync({ db, clock, config: { topK: 5 }, characterId: 'feiyu', ownerId: `user:${owner.canonical_id}`, query: '我喜欢收藏什么样的望远镜？', vec: null });
 	assert.ok(hits.some((hit) => hit.id === memory.id), 'must find the persisted memory ID without a shared transcript');
 	db.close();
+});
+
+test('workspace menu backend opens desktop fish with original search and private owner recall', async () => {
+	const { Readable } = await import('node:stream');
+	const { apply, testHooks } = await import('../lib/index.js');
+	process.env.DSH_HOME = tmpHome('fish-native-search-');
+	const registered = new Map();
+	const listeners = new Map();
+	const disposers = [];
+	const restrictions = new Map();
+	const rules = new Map();
+	const workspaces = ['first', 'second'].map((id) => ({
+		id, path: process.env.DSH_HOME, attachSession() {}
+	}));
+	const services = {
+		agents: { async create(opts) {
+			await opts.setup({
+				effect: (fn) => fn(),
+				tools: { restrict: ({ allow }) => restrictions.set(opts.sessionId, allow) },
+				systemPrompt: {
+					section: (section) => { if (section.name === 'fish-soul-rules') rules.set(opts.sessionId, section.text); },
+					context() {}
+				},
+			});
+			return { agent: { id: opts.sessionId } };
+		} },
+		sessionTitle: { rename() {} },
+		workspaceRegistry: { list: () => workspaces, get: (id) => workspaces.find((w) => w.id === id) }
+	};
+	let handler;
+	let guard;
+	const errors = [];
+	const ctx = {
+		logger: { info() {}, debug() {}, warn() {}, error: (msg) => errors.push(msg) },
+		effect(fn) { const stop = fn(); if (typeof stop === 'function') disposers.push(stop); },
+		get: (name) => services[name],
+		on(event, callback) { listeners.set(event, callback); return () => {}; },
+		webServer: { register(route) { handler = route.handler; return () => {}; } },
+		tools: {
+			register(tool, options) { registered.set(tool.name, { tool, options }); return () => {}; },
+			get(name) { return registered.get(name)?.tool; },
+			guard(fn) { guard = fn; return () => {}; }
+		}
+	};
+	async function request(method, path, data) {
+		const req = Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []);
+		Object.assign(req, { url: '/api/plugins/fish-soul' + path, method, headers: { 'content-type': 'application/json', ...(path === '/sessions/local' ? {} : { 'sec-fetch-site': 'same-origin' }) } });
+		let body;
+		await handler(req, { writeHead() {}, end: (value) => { body = JSON.parse(value); } });
+		assert.equal(body.ok, true, JSON.stringify(body));
+		return body;
+	}
+	async function create(workspaceId) {
+		const { nonce } = await request('GET', '/sessions/local/intent?workspaceId=' + workspaceId);
+		const { sessionId } = await request('POST', '/sessions/local', { workspaceId, nonce });
+		return { agent: { id: sessionId } };
+	}
+	const queries = [];
+	testHooks.webFetch = async (url) => {
+		queries.push(new URL(url).searchParams.get('q'));
+		return new Response(JSON.stringify({ results: [{ title: 'Fixture result', url: 'https://example.test/source', content: 'Fixture body' }] }));
+	};
+	try {
+		await apply(ctx, {
+			tools: { desktopAsMaster: false, web: { enabled: true, provider: 'host' } },
+			embedding: { enabled: false }, update: { autoCheck: false }, backup: { auto: false }
+		});
+		assert.deepEqual(errors, []);
+		const first = await create('first');
+		assert.deepEqual(restrictions.get(first.agent.id), ['remember', 'recall', 'forget', 'chat_search', 'web_search', 'web_fetch']);
+		assert.match(rules.get(first.agent.id)(first), /web_search/);
+		assert.equal(guard({ ...first, name: 'web_search' }), undefined);
+		assert.match(guard({ ...first, name: 'fish_search' }), /DSH 自带/);
+		assert.match(guard({ ...first, name: 'send_elsewhere' }), /不能用/);
+		assert.match(guard({ ...first, name: 'run_code' }), /不能运行代码/);
+
+		const secret = '我在纸雕实验中喜欢使用蓝玻璃望远镜';
+		await registered.get('remember').tool.execute({ content: secret, private: true, importance: 5 }, first);
+		await request('POST', '/models/config', { web: { enabled: true, provider: 'searxng', baseURL: 'https://example.test', perDay: 2 } });
+		const second = await create('second');
+		assert.deepEqual(restrictions.get(second.agent.id), ['remember', 'recall', 'forget', 'chat_search', 'fish_search']);
+		assert.match(rules.get(second.agent.id)(second), /fish_search/);
+		assert.match(await registered.get('recall').tool.execute({ query: '纸雕 蓝玻璃 望远镜' }, second), /我在纸雕实验中喜欢使用蓝玻璃望远镜/);
+		await assert.rejects(registered.get('recall').tool.execute({ query: '纸雕' }, { agent: { id: 'ordinary' } }), /只能在鱼会话里使用/);
+		const { tool, options } = registered.get('fish_search');
+		assert.equal(options.when(second), true);
+		assert.equal(options.when({ agent: { id: 'ordinary' } }), false);
+		assert.equal(guard({ ...second, name: 'fish_search' }), undefined);
+		assert.match(await tool.execute({ query: 'public fixture' }, second), /Fixture result/);
+		assert.deepEqual(queries, ['public fixture']);
+		assert.match(guard({ ...second, name: 'fish_search' }), /次数用完/);
+		assert.match(guard({ ...second, name: 'web_search' }), /自己配/);
+	} finally {
+		delete testHooks.webFetch;
+		for (const dispose of disposers.reverse()) await dispose();
+	}
 });
