@@ -7,7 +7,7 @@ import { ChatJournal, ChatDigester, recordLocalFishTurn } from '../lib/soul-memo
 import { createLocalFishPolicy, enablesExternalFishFeature } from '../lib/local-fish-policy.js';
 import { recallSync } from '../lib/retrieval.js';
 
-test('desktop memory stays out of messaging platforms across restarts and legacy sessions', () => {
+test('desktop memory keeps owner QQ opt-in and other platforms disabled across restarts', () => {
 	process.env.DSH_HOME = tmpHome('fish-native-policy-');
 	let db = openDatabase();
 	const local = createLocalFishPolicy(db);
@@ -20,9 +20,11 @@ test('desktop memory stays out of messaging platforms across restarts and legacy
 	const after = createLocalFishPolicy(db);
 	const stored = { sessions: { localOnly: false }, qq: { enabled: true }, tools: { web: { enabled: true } }, proactive: { diary: { qzone: true } } };
 	const safe = after.restrict(stored);
-	assert.equal(safe.sessions.desktopMemory, true, 'a later config change cannot enable platform sharing');
+	assert.equal(safe.sessions.desktopMemory, true, 'the desktop memory scope survives restart');
 	assert.equal(safe.sessions.localOnly, false, 'desktop memory policy does not override model settings');
-	assert.equal(safe.qq.enabled, false);
+	assert.equal(safe.qq.enabled, true);
+	assert.equal(safe.qq.allGroups, false);
+	assert.equal(safe.qq.allFriends, false);
 	assert.equal(safe.tools.web.enabled, true, 'search is independent of platform sharing');
 	assert.equal(enablesExternalFishFeature({}, { tools: { web: { enabled: true } } }), false);
 	assert.equal(safe.proactive.diary.qzone, false);
@@ -103,7 +105,7 @@ test('only completed local fish turns are queued, then digested and recalled aft
 	db.close();
 });
 
-test('workspace menu backend opens desktop fish with original search and private owner recall', async () => {
+test('workspace and QQ settings share memories only with the bound owner DM', async () => {
 	const { Readable } = await import('node:stream');
 	const { apply, testHooks } = await import('../lib/index.js');
 	process.env.DSH_HOME = tmpHome('fish-native-search-');
@@ -112,6 +114,7 @@ test('workspace menu backend opens desktop fish with original search and private
 	const disposers = [];
 	const restrictions = new Map();
 	const rules = new Map();
+	const contexts = new Map();
 	const workspaces = ['first', 'second'].map((id) => ({
 		id, path: process.env.DSH_HOME, attachSession() {}
 	}));
@@ -122,10 +125,10 @@ test('workspace menu backend opens desktop fish with original search and private
 				tools: { restrict: ({ allow }) => restrictions.set(opts.sessionId, allow) },
 				systemPrompt: {
 					section: (section) => { if (section.name === 'fish-soul-rules') rules.set(opts.sessionId, section.text); },
-					context() {}
+					context: ({ text }) => contexts.set(opts.sessionId, text)
 				},
 			});
-			return { agent: { id: opts.sessionId } };
+			return { agent: { id: opts.sessionId, followup: async (msg) => followed.push(msg) } };
 		} },
 		sessionTitle: { rename() {} },
 		workspaceRegistry: { list: () => workspaces, get: (id) => workspaces.find((w) => w.id === id) }
@@ -158,6 +161,7 @@ test('workspace menu backend opens desktop fish with original search and private
 		const { sessionId } = await request('POST', '/sessions/local', { workspaceId, nonce });
 		return { agent: { id: sessionId } };
 	}
+	const followed = [];
 	const queries = [];
 	testHooks.webFetch = async (url) => {
 		queries.push(new URL(url).searchParams.get('q'));
@@ -193,6 +197,59 @@ test('workspace menu backend opens desktop fish with original search and private
 		assert.deepEqual(queries, ['public fixture']);
 		assert.match(guard({ ...second, name: 'fish_search' }), /次数用完/);
 		assert.match(guard({ ...second, name: 'web_search' }), /自己配/);
+
+		const gateway = testHooks.gateway;
+		const channel = gateway.channel;
+		channel.restart = () => {};
+		channel.selfId = '90001';
+		// Exercise the actual settings route and gateway, using a synthetic OneBot link.
+		await request('POST', '/channels/qq-config', { enabled: true, masterQqUin: '10001', allGroups: true, allFriends: true });
+		assert.equal(gateway.qqConfig().enabled, true);
+		assert.equal(gateway.qqConfig().allGroups, false);
+		const accepted = [];
+		gateway.enqueue = (m, person) => accepted.push({ m, person });
+		const incoming = (id, sender, type, extra = {}) => ({
+			post_type: 'message', message_type: type, user_id: sender, self_id: 90001,
+			message_id: id, sub_type: 'friend', sender: { nickname: '主人' },
+			message: [{ type: 'text', data: { text: '纸雕 蓝玻璃 望远镜' } }], ...extra
+		});
+		await gateway.onEvent(incoming(1, 20002, 'private'));
+		await gateway.onEvent(incoming(2, 10001, 'group', { group_id: 30003 }));
+		await gateway.onEvent(incoming(3, 90001, 'private'));
+		await gateway.onEvent(incoming(6, 10001, 'private', { self_id: 99999 }));
+		await gateway.onEvent(incoming(4, 10001, 'private'));
+		assert.equal(accepted.length, 1, 'other accounts and groups never resolve a memory owner');
+		assert.equal(accepted[0].person.canonical_id, 'master');
+		gateway.ensureWorkspace = async () => workspaces[0];
+		await gateway.dispatch('private:10001', accepted);
+		assert.equal(followed.length, 1);
+		const row = gateway.allSessions().find((r) => r.channel_id === 'private:10001');
+		const qq = { agent: { id: row.session_id } };
+		assert.notEqual(qq.agent.id, second.agent.id, 'sharing memory does not merge conversations');
+		assert.equal(await listeners.get('agent/request')(qq, () => 'ok'), 'ok');
+		assert.match(contexts.get(qq.agent.id)(qq), /我在纸雕实验中喜欢使用蓝玻璃望远镜/, 'automatic QQ recall');
+		assert.match(await registered.get('recall').tool.execute({ query: '纸雕 蓝玻璃 望远镜' }, qq), /我在纸雕实验中喜欢使用蓝玻璃望远镜/);
+		await registered.get('remember').tool.execute({ content: '我用白色软木搭建袖珍车站模型', private: true, importance: 5 }, qq);
+		assert.match(await registered.get('recall').tool.execute({ query: '白色 软木 车站' }, second), /白色软木搭建袖珍车站/);
+		listeners.get('agent/inbox/inserted')({ ...second, message: { source: { kind: 'user' }, content: [{ type: 'text', text: '白色软木 袖珍车站' }] } });
+		assert.match(contexts.get(second.agent.id)(second), /白色软木搭建袖珍车站/, 'automatic desktop recall');
+		assert.match(await registered.get('chat_search').tool.execute({ query: '纸雕', channel: gateway.chatForSession(first.agent.id).channel_id }, qq), /只能在当前聊天/);
+		assert.match(guard({ ...qq, name: 'send_elsewhere' }), /不开放/);
+		assert.match(guard({ ...qq, name: 'forget' }), /不开放/);
+		assert.equal(await gateway.triggerProactive('private:10001', '不要主动推送'), false);
+		const deliveries = [];
+		channel.call = async (action, data) => { deliveries.push({ action, data }); return { message_id: 1234 }; };
+		const result = await gateway.sendReply(qq.agent.id, { text: '这是一条测试回复', channelId: 'private:10001', fromUs: true });
+		assert.equal(result, true);
+		assert.equal(deliveries.filter((d) => d.action === 'send_private_msg').length, 1);
+		await assert.rejects(channel.send('group:30003', []), /不是绑定的主人/);
+		await assert.rejects(channel.send('private:20002', []), /不是绑定的主人/);
+		await request('POST', '/channels/qq-config', { enabled: true, masterQqUin: '' });
+		await gateway.onEvent(incoming(5, 10001, 'private'));
+		assert.equal(accepted.length, 1, 'clearing the binding revokes access');
+		await assert.rejects(registered.get('recall').tool.execute({ query: '纸雕' }, qq), /只能在鱼会话里使用/);
+		assert.equal(await gateway.sendReply(qq.agent.id, { text: '旧轮次不得补发', channelId: 'private:10001', fromUs: true }), false);
+
 	} finally {
 		delete testHooks.webFetch;
 		for (const dispose of disposers.reverse()) await dispose();

@@ -83,9 +83,9 @@ test('新建无需开关，跟随宿主默认模型并单独保护桌面记忆',
 		log() {}
 	};
 	try {
-		config = { qq: { enabled: true } };
+		config = { bili: { enabled: true } };
 		await assert.rejects(g.createLocalSession(), /正在用于外部渠道/);
-		config.qq.enabled = false;
+		config = { qq: { enabled: true } };
 		assert.deepEqual(events, []);
 		assert.equal(protectedStore, false);
 		config.tools = { web: { enabled: true } }; // users can keep search enabled when creating desktop fish
