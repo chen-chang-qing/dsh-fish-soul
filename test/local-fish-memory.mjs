@@ -285,14 +285,14 @@ test('workspace and QQ settings share memories only with the bound owner DM', as
 		assert.deepEqual(JSON.parse(voiceCalls.at(-1).init.body).input, '这是测试语音');
 		assert.equal(deliveries.at(-1).action, 'send_private_msg');
 		assert.equal(deliveries.at(-1).data.message[0].type, 'record');
-		await request('POST', '/voice/config', { sttMode: 'cloud', sttProvider: 'openai', sttBaseURL: 'https://explicit-cloud.example/v1' });
+		await request('POST', '/voice/config', { sttProvider: 'openai', sttBaseURL: 'https://explicit-cloud.example/v1' });
 		await gateway.onEvent(record(14, 10001, 'private'));
 		assert.equal(voiceCalls.at(-1).url, 'https://explicit-cloud.example/v1/audio/transcriptions');
-		assert.equal(gateway.voice.getConfig().ttsMode, 'local');
+		assert.equal(gateway.voice.getConfig().ttsLocal, true);
 		const count = voiceCalls.length;
-		await request('POST', '/voice/config', { sttMode: 'local' });
+		await request('POST', '/voice/config', { sttProvider: '' });
 		await gateway.onEvent(record(15, 10001, 'private'));
-		assert.equal(voiceCalls.length, count, 'switching back to local immediately blocks prior cloud endpoint');
+		assert.equal(voiceCalls.length, count, 'automatic provider cannot use the prior cloud endpoint');
 		await request('POST', '/voice/config', { sttBaseURL: 'http://127.0.0.1:15503/v1', sttApiKey: '' });
 		await gateway.onEvent(record(16, 10001, 'private'));
 		assert.equal(voiceCalls.length, count + 1, 'local failure triggers no cloud attempt');
