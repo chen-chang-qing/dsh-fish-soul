@@ -244,14 +244,71 @@ test('workspace and QQ settings share memories only with the bound owner DM', as
 		assert.equal(deliveries.filter((d) => d.action === 'send_private_msg').length, 1);
 		await assert.rejects(channel.send('group:30003', []), /不是绑定的主人/);
 		await assert.rejects(channel.send('private:20002', []), /不是绑定的主人/);
+		const voiceCalls = [];
+		const wav = Buffer.from('RIFF1234WAVEfake');
+		testHooks.voiceFetch = async (url, init) => {
+			voiceCalls.push({ url, init });
+			assert.equal(init.redirect, 'error');
+			if (url.includes(':15503/')) return new Response(null, { status: 503 });
+			if (url.endsWith('/audio/transcriptions')) return Response.json({ text: '这里是合成语音的转写' });
+			if (url.endsWith('/audio/speech')) return new Response(Buffer.from('ID3fixture'));
+			throw new Error('unexpected voice endpoint');
+		};
+		const record = (id, sender, type, extra = {}) => incoming(id, sender, type, {
+			message: [{ type: 'record', data: { file: 'test-record' } }], ...extra
+		});
+		await request('POST', '/voice/config', {
+			enabled: true, sttBaseURL: 'https://old-cloud.example/v1', sttApiKey: 'old-cloud-key',
+			ttsBaseURL: 'http://localhost:15502/v1', ttsModel: 'local-voice'
+		});
+		channel.call = async (action, data) => {
+			deliveries.push({ action, data });
+			return action === 'get_record' ? { base64: wav.toString('base64') } : { message_id: 4321 };
+		};
+		await gateway.onEvent(record(10, 10001, 'private'));
+		assert.equal(voiceCalls.length, 0, 'legacy cloud address cannot receive audio without manual cloud opt-in');
+		const nBefore = accepted.length;
+		await request('POST', '/voice/config', { sttBaseURL: 'http://127.0.0.1:15501/v1', sttModel: 'sensevoice-local' });
+		await gateway.onEvent(record(11, 20002, 'private'));
+		await gateway.onEvent(record(12, 10001, 'group', { group_id: 30003 }));
+		assert.equal(accepted.length, nBefore);
+		assert.equal(voiceCalls.length, 0);
+		assert.equal(deliveries.filter((d) => d.action === 'get_record').length, 0);
+		await gateway.onEvent(record(13, 10001, 'private'));
+		assert.equal(accepted.length, nBefore + 1);
+		assert.match(accepted.at(-1).m.text, /这里是合成语音的转写/);
+		assert.equal(accepted.at(-1).m.voicePaths, undefined);
+		assert.equal(voiceCalls.at(-1).url, 'http://127.0.0.1:15501/v1/audio/transcriptions');
+		gateway.moodVoice = () => true;
+		await gateway.sendReply(qq.agent.id, { text: '[语音] 这是测试语音', channelId: 'private:10001', fromUs: true });
+		assert.equal(voiceCalls.at(-1).url, 'http://127.0.0.1:15502/v1/audio/speech');
+		assert.deepEqual(JSON.parse(voiceCalls.at(-1).init.body).input, '这是测试语音');
+		assert.equal(deliveries.at(-1).action, 'send_private_msg');
+		assert.equal(deliveries.at(-1).data.message[0].type, 'record');
+		await request('POST', '/voice/config', { sttMode: 'cloud', sttProvider: 'openai', sttBaseURL: 'https://explicit-cloud.example/v1' });
+		await gateway.onEvent(record(14, 10001, 'private'));
+		assert.equal(voiceCalls.at(-1).url, 'https://explicit-cloud.example/v1/audio/transcriptions');
+		assert.equal(gateway.voice.getConfig().ttsMode, 'local');
+		const count = voiceCalls.length;
+		await request('POST', '/voice/config', { sttMode: 'local' });
+		await gateway.onEvent(record(15, 10001, 'private'));
+		assert.equal(voiceCalls.length, count, 'switching back to local immediately blocks prior cloud endpoint');
+		await request('POST', '/voice/config', { sttBaseURL: 'http://127.0.0.1:15503/v1', sttApiKey: '' });
+		await gateway.onEvent(record(16, 10001, 'private'));
+		assert.equal(voiceCalls.length, count + 1, 'local failure triggers no cloud attempt');
+		assert.equal(voiceCalls.at(-1).url, 'http://127.0.0.1:15503/v1/audio/transcriptions');
+		assert.equal(voiceCalls.at(-1).init.headers.authorization, undefined);
+		assert.match(accepted.at(-1).m.text, /没听清/);
+		const acceptedBeforeUnbind = accepted.length;
 		await request('POST', '/channels/qq-config', { enabled: true, masterQqUin: '' });
 		await gateway.onEvent(incoming(5, 10001, 'private'));
-		assert.equal(accepted.length, 1, 'clearing the binding revokes access');
+		assert.equal(accepted.length, acceptedBeforeUnbind, 'clearing the binding revokes access');
 		await assert.rejects(registered.get('recall').tool.execute({ query: '纸雕' }, qq), /只能在鱼会话里使用/);
 		assert.equal(await gateway.sendReply(qq.agent.id, { text: '旧轮次不得补发', channelId: 'private:10001', fromUs: true }), false);
 
 	} finally {
 		delete testHooks.webFetch;
+		delete testHooks.voiceFetch;
 		for (const dispose of disposers.reverse()) await dispose();
 	}
 });
