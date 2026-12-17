@@ -103,3 +103,28 @@ gw.voice.synthesize=async()=>null; await gw.saveDesktopVoice('[语音] 你好');
  run();await new Promise(r=>setTimeout(r,100));assert.equal(requests,1,'共用 TTS 配额');run('interrupted');await new Promise(r=>setTimeout(r,100));assert.equal(requests,1,'中断轮次不合成');db.close();
 }
 console.log('✓ #101 音频格式、30 条、清理、来源范围、守卫参数、STT 独立和 DSH 本地输出');
+
+// 同一取音入口：用假 OneBot 核对 WAV 和旧网关的 MP3 回退，不连接真实平台。
+{
+ const { VoiceService } = await import('../lib/voice.js');
+ const voice = Object.create(VoiceService.prototype);
+ const run = async (handler) => {
+  const formats = [];
+  const result = await voice.fetchQqRecord({ async call(action, params) {
+   assert.equal(action, 'get_record');
+   assert.equal(params.file, 'test-record');
+   formats.push(params.out_format);
+   return handler(params.out_format);
+  } }, { file: 'test-record' }, { withSource: true });
+  return { formats, result };
+ };
+ const wavResult = await run(() => ({ base64: wav.toString('base64') }));
+ assert.deepEqual(wavResult, { formats: ['wav'], result: { bytes: wav, converted: true } });
+ const mp3 = Buffer.from('ID3test');
+ const mp3Result = await run((format) => {
+  if (format === 'wav') throw new Error('unsupported format');
+  return { base64: mp3.toString('base64') };
+ });
+ assert.deepEqual(mp3Result, { formats: ['wav', 'mp3'], result: { bytes: mp3, converted: true } });
+ console.log('✓ QQ WAV 优先及旧网关 MP3 回退');
+}
