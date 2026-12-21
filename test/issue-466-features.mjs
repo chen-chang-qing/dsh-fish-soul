@@ -110,6 +110,10 @@ try {
 	const sentSegs = [];
 	gw.channel = { connected: true, send: async (_ch, segs) => { sentSegs.push(segs); return 'm2'; } };
 	gw.bound.set('s-av', { channel_id: 'private:10001', title: '私聊', workspace_path: '' });
+	// sendReply 使用当前日期；为这一段补齐当天额度，固定日期仍用于上面的额度推演。
+	const today = Date.now();
+	gw.autoVoiceConsume(today);
+	gw.autoVoiceConsume(today);
 	await gw.sendReply('s-av', { text: '[语音] 冷却期间自动语音', images: [], autoVoiceExplicit: false });
 	assert.equal(sentSegs[0][0].type, 'text', '日额度耗尽时自动语音应降级为文字');
 	await gw.sendReply('s-av', { text: '[语音] 显式请求语音', images: [], autoVoiceExplicit: true });
