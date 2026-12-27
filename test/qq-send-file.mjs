@@ -312,6 +312,46 @@ try {
 	assert.deepEqual(journalRecords.map((x) => x.text), ['[文件] report.md', '你要的报告'], '文件与 caption 都进 journalOut');
 	assert.equal(noteRecords.filter((x) => x.kind === 'sent').length, 2, '文件与 caption 都记 note(sent)');
 	ok('真实全链路：dispatch → onSessionEvent → guard → 工具 → uploadQqPrivateFile + sendQqCaption');
+	// Default and relative exports must resolve against the actual session's workspace, not current global workspace.
+	resetRecords();
+	const initialCfg = cfg;
+	const otherWs = join(wsDir, 'bound-workspace');
+	mkdirSync(join(otherWs, 'exports'), { recursive: true });
+	writeFileSync(join(otherWs, 'exports', 'report.md'), 'BOUND-WORKSPACE');
+	const activeRow = gw.bound.get('s-wire-ok');
+	gw.bound.set('s-wire-ok', { ...activeRow, workspace_path: otherWs });
+	cfg = { ...cfg, qq: { ...cfg.qq, fileExportDir: '' } };
+	assert.match(await execTool('s-wire-ok', 'private:10001', { path: 'report.md' }), /^已发出/);
+	assert.equal(stagedSeen.content, 'BOUND-WORKSPACE', '不能借全局工作区发送另一个同名文件');
+	gw.bound.set('s-wire-ok', activeRow);
+	cfg = initialCfg;
+
+	resetRecords();
+	cfg = { ...cfg, sessions: { desktopMemory: true } };
+	assert.ok(!visibleToolNames('private:10001').includes(QQ_FILE_TOOL));
+	assert.notEqual(guardCall('s-wire-ok'), undefined, '共享模式不能绕过原工具限制');
+	assert.equal(await execTool('s-wire-ok', 'private:10001', { path: 'report.md' }), '发不了：当前会话不能发文件。');
+	assert.equal(calls.length, 0);
+	cfg = initialCfg;
+
+	resetRecords();
+	callBehavior = async () => { cfg = { ...cfg, masterQqUin: '99999' }; return {}; };
+	assert.match(await execTool('s-wire-ok', 'private:10001', { path: 'report.md', caption: '解绑后不发说明' }), /^已发出/);
+	assert.equal(calls.length, 1, '已接受的文件仍报告成功');
+	assert.equal(sentTexts.length, 0, '上传后主人变更，不补发说明');
+	cfg = initialCfg;
+
+	resetRecords();
+	assert.match(await execTool('s-wire-ok', 'private:10001', { path: 'report.md', caption: '<think>INTERNAL-THINK</think>已整理' }), /^已发出/);
+	assert.deepEqual(sentTexts, [{ channelId: 'private:10001', text: '已整理' }], '说明必须走回复清理');
+	resetRecords();
+	assert.match(await execTool('s-wire-ok', 'private:10001', { path: 'report.md', caption: 'Authorization: Bearer SYNTHETIC_CREDENTIAL_1234' }), /^已发出/);
+	assert.equal(sentTexts.length, 0, '含凭据的说明不可发送');
+	assert.equal(journalRecords.some(x => x.text.includes('SYNTHETIC_CREDENTIAL')), false);
+	assert.equal(noteRecords.some(x => x.text?.includes('SYNTHETIC_CREDENTIAL')), false);
+	assert.equal(qqFile.sanitizeQqFileFailureReason(new Error('Authorization: Bearer SYNTHETIC_CREDENTIAL_1234')).includes('SYNTHETIC_CREDENTIAL'), false);
+	ok('额外回归：绑定工作区、共享模式工具边界、撤权后的说明、模型标签及凭据脱敏');
+
 
 	// 排队第二轮不会提前覆盖当前活跃轮的 sourceKind/speakers/userId
 	resetRecords();

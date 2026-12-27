@@ -348,4 +348,31 @@ function pcmWav({ frames = 800, sampleRate = 8000, placeholder = false } = {}) {
 	assert.equal(out.readUInt32LE(40), 8000 * 2, '占位头被修且补到整秒');
 }
 
+// 共享记忆模式：显式百炼可使用同一 HTTPS 来源的原生路径，密钥不跨来源。
+{
+	const calls = [];
+	const s = svc({ ownerQqOnly: true, ttsProvider: 'dashscope', ttsBaseURL: 'https://voice.example/v1', ttsModel: 'qwen3-tts-flash', ttsApiKey: 'fixture-key' }, async (url, init) => {
+		calls.push({ url, init });
+		return { ok: true, status: 200, json: async () => ({ output: { audio: { data: MP3.toString('base64') } } }), text: async () => '' };
+	});
+	assert.deepEqual(await s.synthesize('测试'), MP3);
+	assert.equal(calls[0].url, 'https://voice.example/api/v1/services/aigc/multimodal-generation/generation');
+	assert.equal(calls[0].init.redirect, 'error');
+	assert.equal(calls[0].init.headers.authorization, 'Bearer fixture-key');
+	await assert.rejects(s.post('https://other.example/api/v1', { method: 'POST' }), /不得跨接口来源/);
+	assert.equal(calls.length, 1);
+}
+// 回环服务即使模型名像百炼，也只走本地 OpenAI 兼容的路径。
+{
+	let seen;
+	const s = svc({ ownerQqOnly: true, ttsProvider: 'dashscope', ttsBaseURL: 'http://localhost:15502/v1', ttsModel: 'qwen3-tts-flash' }, async (url, init) => {
+		seen = { url, init };
+		return new Response(MP3);
+	});
+	assert.deepEqual(await s.synthesize('测试'), MP3);
+	assert.equal(seen.url, 'http://127.0.0.1:15502/v1/audio/speech');
+	assert.equal(seen.init.redirect, 'error');
+	assert.equal(seen.init.headers.authorization, undefined);
+}
+
 console.log('voice-minimax-dashscope: 全部通过');
