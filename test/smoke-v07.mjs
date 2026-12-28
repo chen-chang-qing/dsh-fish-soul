@@ -7,6 +7,12 @@ import { tmpHome } from './_tmp.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const MP3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64, 1)]);
+// Real PCM WAV container, silent mono fixture (not a live recording).
+const WAV = Buffer.alloc(44 + 160);
+WAV.write('RIFF', 0); WAV.writeUInt32LE(WAV.length - 8, 4); WAV.write('WAVEfmt ', 8);
+WAV.writeUInt32LE(16, 16); WAV.writeUInt16LE(1, 20); WAV.writeUInt16LE(1, 22);
+WAV.writeUInt32LE(8000, 24); WAV.writeUInt32LE(16000, 28); WAV.writeUInt16LE(2, 32);
+WAV.writeUInt16LE(16, 34); WAV.write('data', 36); WAV.writeUInt32LE(160, 40);
 
 export async function run(t) {
 	const { assert, ok, call, sleep, waitFor, context, section, db, host, services, agents, workspaceRegistry, at, tools, guard, sid1, route, mod, conn } = t;
@@ -189,9 +195,14 @@ export async function run(t) {
 	{
 		const vcfg = { enabled: true, apiKey: 'sk-v', speak: 'mirror' };
 		const vcalls = [];
+		const sttFiles = [];
 		const voice = new voiceMod.VoiceService({ db, getConfig: () => voiceMod.voiceConfig(vcfg), fetchImpl: async (url, init) => {
 			vcalls.push([url, init?.body instanceof FormData ? 'form' : String(init?.body ?? '')]);
-			if (/transcriptions$/.test(url)) return new Response(JSON.stringify({ text: '<|zh|><|NEUTRAL|>今天好累啊' }), { status: 200 });
+			if (/transcriptions$/.test(url)) {
+				const file = init.body.get('file');
+				sttFiles.push({ name: file.name, type: file.type, bytes: Buffer.from(await file.arrayBuffer()) });
+				return new Response(JSON.stringify({ text: '<|zh|><|NEUTRAL|>今天好累啊' }), { status: 200 });
+			}
 			if (/speech$/.test(url)) return new Response(MP3, { status: 200 });
 			return new Response('', { status: 404 });
 		} });
@@ -208,7 +219,7 @@ export async function run(t) {
 			channel: {
 				connected: true, selfId: '1000', isFriend: () => true, groupName: async () => '测试群', getMessage: async () => null,
 				send: async (cid, segs) => { sent.push([cid, segs]); return String(8800 + sent.length); },
-				call: async (action, params) => { chCalls.push([action, params]); return action === 'get_record' ? { base64: MP3.toString('base64') } : null; }
+				call: async (action, params) => { chCalls.push([action, params]); return action === 'get_record' && params.out_format === 'wav' ? { base64: WAV.toString('base64') } : null; }
 			},
 			soul: {
 				beginTurn: (id, x) => turns.push({ id, ...x }), nowLabel: () => '现在', resolvePerson: () => null,
@@ -230,7 +241,23 @@ export async function run(t) {
 		await waitFor(() => fups('private:70007').length === 1);
 		const f1 = fups('private:70007')[0];
 		assert.match(f1.msg.content[0].text, /【语音】今天好累啊/, '听懂了，标签去掉');
-		assert.deepEqual(chCalls[0], ['get_record', { file: 'v1.amr', out_format: 'mp3' }]);
+		assert.deepEqual(chCalls.filter(([action]) => action === 'get_record'), [['get_record', { file: 'v1.amr', out_format: 'wav' }]], 'WAV success must not retry in MP3');
+		assert.deepEqual(sttFiles[0], { name: 'voice.wav', type: 'audio/wav', bytes: WAV });
+		// A legacy bridge which cannot supply WAV must explicitly fall back to
+		// MP3 and pass the returned bytes unchanged into the real STT method.
+		const fallbackCalls = [];
+		const fallback = await voice.fetchQqRecord({ call: async (action, params) => {
+			fallbackCalls.push([action, params]);
+			if (params.out_format === 'wav') return null;
+			return { base64: MP3.toString('base64') };
+		} }, { file: 'legacy.amr' });
+		assert.deepEqual(fallbackCalls, [
+			['get_record', { file: 'legacy.amr', out_format: 'wav' }],
+			['get_record', { file: 'legacy.amr', out_format: 'mp3' }]
+		]);
+		assert.deepEqual(fallback, MP3);
+		assert.equal(await voice.transcribe(fallback), '今天好累啊');
+		assert.deepEqual(sttFiles[1], { name: 'voice.mp3', type: 'audio/mpeg', bytes: MP3 });
 		assert.equal(turns.at(-1).voiceIn, true);
 		reply(f1, '[语音] 抱抱你\n\n早点睡哦');
 		await waitFor(() => sent.length === 2);

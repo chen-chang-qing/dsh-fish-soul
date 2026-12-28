@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import { createHash, generateKeyPairSync, privateDecrypt, constants as cryptoConstants } from 'node:crypto';
 import { tmpHome } from './_tmp.mjs';
+import { installSmokeNetwork } from './_smoke-network.js';
+const smokeNetwork = installSmokeNetwork();
 
 const home = tmpHome('dsh-');
 process.env.DSH_HOME = home;
@@ -25,7 +27,8 @@ const srv = http.createServer((req, res) => {
 		res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ data }));
 	});
 });
-await new Promise((r) => srv.listen(0, r));
+await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+smokeNetwork.allowServer(srv);
 const baseURL = `http://127.0.0.1:${srv.address().port}`;
 
 // ── 假 SnowLuma（OneBot 11 正向 WS，最小 RFC6455 实现）──
@@ -73,7 +76,8 @@ wsSrv.on('upgrade', (req, socket) => {
 		}
 	});
 });
-await new Promise((r) => wsSrv.listen(0, r));
+await new Promise((r) => wsSrv.listen(0, '127.0.0.1', r));
+smokeNetwork.allowServer(wsSrv);
 
 // ── 假 B站（api / vc / passport 共用一个 HTTP 服务；带 WBI 验签）──
 const MIXIN = 'ea1db124af3c7062474693fa704f4ff8';
@@ -180,9 +184,31 @@ const biliSrv = http.createServer((req, res) => {
 		}
 	});
 });
-await new Promise((r) => biliSrv.listen(0, r));
+await new Promise((r) => biliSrv.listen(0, '127.0.0.1', r));
+smokeNetwork.allowServer(biliSrv);
 const biliURL = `http://127.0.0.1:${biliSrv.address().port}`;
 process.env.FISH_SOUL_BILI_MOCK = biliURL;
+// Production may construct an absolute danmaku URL rather than use BILI_MOCK.
+// Record an exact in-process response for the declared video fixtures only;
+// all other external URLs remain forbidden by smokeNetwork.
+const danmakuCalls = [];
+smokeNetwork.addMock((url, method) => {
+	if (method === 'GET' && url.origin === 'https://api.bilibili.com' &&
+		url.pathname === '/x/v1/dm/list.so' && [...url.searchParams.keys()].join(',') === 'oid' &&
+		Object.values(vids).some((v) => String(v.cid) === url.searchParams.get('oid'))) {
+		danmakuCalls.push(url.searchParams.get('oid'));
+		return new Response('<i></i>', { status: 200, headers: { 'content-type': 'application/xml' } });
+	}
+	if (method === 'GET' && url.href === 'https://registry.npmjs.org/dsh-fish-soul/stable') {
+		const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+		return new Response(JSON.stringify({ version }), { status: 200, headers: { 'content-type': 'application/json' } });
+	}
+	if (method === 'GET' && url.href === 'https://api.github.com/repos/Britneycode/dsh-fish-soul/releases/latest') {
+		const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+		return new Response(JSON.stringify({ tag_name: 'v' + version, body: 'synthetic release fixture' }), { status: 200, headers: { 'content-type': 'application/json' } });
+	}
+	return undefined;
+});
 
 // 设置页写的文件配置（宿主 schema 默认值是空串，旧实现会把这些覆盖掉）
 writeFileSync(join(home, 'fish-soul-config.json'), JSON.stringify({
@@ -1104,10 +1130,36 @@ ok('B站自动回复：主人 / 互关回、陌生人只记；分享的视频先
 }
 // 设置页"现在刷一下"走同一套（宿主没模型时只记标题）
 bm.extra = true;
-assert.equal((await call('POST', '/bili/browse-now', {})).json.started, true);
-await waitFor(() => db.prepare("SELECT 1 FROM bili_seen WHERE bvid = 'BV1Jk411c7Vv'").get(), 6000);
-assert.ok(db.prepare("SELECT 1 FROM memory WHERE owner_id = 'self' AND content = '我在B站刷到山UP 的视频《周末去爬山》（户外）'").get());
-assert.equal((await call('GET', '/channels/state')).json.bili.recent[0].bvid, 'BV1Jk411c7Vv');
+{
+	// POST returns accepted, not completion. Capture the real run promise
+	// without replacing its implementation or relying on a larger timeout.
+	const run = BiliBrowser.prototype.run;
+	let completion;
+	BiliBrowser.prototype.run = function(...args) {
+		assert.equal(completion, undefined, 'one manual browse request must start one run');
+		completion = run.apply(this, args);
+		return completion;
+	};
+	try {
+		assert.equal((await call('POST', '/bili/browse-now', {})).json.started, true);
+		assert.ok(completion, 'accepted manual browse must invoke real run');
+		const result = await completion;
+		assert.equal(result.ok, true);
+		assert.deepEqual(result.watched.map((w) => w.bvid), ['BV1Jk411c7Vv']);
+		assert.equal(result.watched[0].skipped, false);
+		assert.equal(result.watched[0].impression, '', 'no host LLM: only title is stored');
+		const seen = db.prepare("SELECT memory_id, skipped FROM bili_seen WHERE bvid = 'BV1Jk411c7Vv'").get();
+		assert.equal(seen?.skipped, 0);
+		assert.ok(seen.memory_id, 'completed browse must link its memory');
+		assert.deepEqual({ ...db.prepare('SELECT owner_id, content FROM memory WHERE id = ?').get(seen.memory_id) }, {
+			owner_id: 'self', content: '我在B站刷到山UP 的视频《周末去爬山》（户外）'
+		});
+		assert.equal((await call('GET', '/channels/state')).json.bili.recent[0].bvid, 'BV1Jk411c7Vv');
+		assert.ok(danmakuCalls.includes('1005'), 'hard-coded danmaku endpoint answered by exact synthetic fixture');
+	} finally {
+		BiliBrowser.prototype.run = run;
+	}
+}
 ok('B站刷视频：关注优先、划走不记、点赞要模型说了才点、看过不重看、推荐被风控转热门；感受进 QQ 会话上下文');
 
 // 27 QQ 里分享的 B站小程序卡片 → 网关先"看"再递给会话
@@ -1194,6 +1246,7 @@ await (await import('./smoke-social.mjs')).run({ assert, ok, call });
 	ok('私聊提示词里带具体群列表，群聊里不带');
 }
 
-console.log('\n全部通过');
+smokeNetwork.assertNoUnexpectedNetwork();
+console.log('\n全部通过（未声明网络请求及子进程：0）');
 srv.close(); wsSrv.close(); biliSrv.close(); process.exit(0);
 
