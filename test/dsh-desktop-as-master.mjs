@@ -23,12 +23,13 @@ const ok = (msg) => console.log('✓', msg);
 	const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
 	const idx = src.indexOf("ch === 'dsh' && ownerId === UNKNOWN_OWNER");
 	assert.ok(idx > -1, 'speakerView 里必须有 dsh 认主分支');
-	// 该行必须带 desktopAsMaster 条件（#255：可关）
-	const lineEnd = src.indexOf('\n', idx);
+	// 认主条件整体必须带 desktopAsMaster（#255：普通桌面会话可关）
+	const lineEnd = src.indexOf(') {', idx);
+	assert.ok(lineEnd > idx, '必须能定位到认主条件结尾');
 	const line = src.slice(idx, lineEnd);
 	assert.ok(
-		line.includes('desktopAsMaster'),
-		`dsh 认主分支必须读 tools.desktopAsMaster（#255），实际：${line.trim()}`
+		line.includes('isLocalFishChannel(session?.channelId) || getConfig().tools?.desktopAsMaster'),
+		`鱼会话保留认主，普通桌面会话必须读 tools.desktopAsMaster（#255），实际：${line.trim()}`
 	);
 	assert.ok(
 		line.includes('!== false'),

@@ -44,15 +44,23 @@ function makeGateway(db, overCfg = {}) {
 	const followups = [];
 	const inbox = new DouyinInbox(db);
 
+	const modelSelections = [];
+	let activeModel = { provider: 'synthetic', model: 'default' };
 	const sharedAgent = {
 		id: 'sess-shared',
 		options: {},
+		model: { current: () => activeModel, select: (selection) => { modelSelections.push(selection); activeModel = selection; } },
 		followup: async (msg) => { followups.push(msg); return { id: msg.id }; }
 	};
 
 	const cfg = {
 		qq: { enabled: true },
 		masterQqUin: '12345678',
+		chatModels: { overrides: [
+			{ channelId: QQ_CH, provider: 'synthetic', model: 'owner-qq' },
+			{ channelId: DY_CH, provider: 'synthetic', model: 'douyin' },
+			{ channelId: BILI_CH, provider: 'synthetic', model: 'bili' },
+		] },
 		bili: { enabled: true, proactive: true, masterUid: '123456789' },
 		douyin: { enabled: true, masterUid: 'douyin:7000000000000000001', links: ['douyin:7000000000000000001=12345678'] },
 		behavior: { outFilter: { enabled: true, rewrite: true, split: true, softPunct: true, maxChars: 300, completeQq: false } },
@@ -99,7 +107,6 @@ function makeGateway(db, overCfg = {}) {
 	gw.random = () => 0.99;
 	gw.diag = { add: (kind, payload, level) => diags.push({ kind, payload, level }) };
 	gw.ensureSession = async () => sharedAgent;
-	gw.applyChatModelFor = () => {};
 	gw.typing = () => {};
 	gw.admitImages = async (text) => [{ type: 'text', text }];
 	gw.videoNotes = async () => [];
@@ -111,7 +118,7 @@ function makeGateway(db, overCfg = {}) {
 		paused: 0
 	});
 
-	return { gw, inbox, qqSent, dySent, biliSent, beginCalls, diags, warns, followups };
+	return { gw, inbox, qqSent, dySent, biliSent, beginCalls, diags, warns, followups, modelSelections };
 }
 
 async function flushAsync() {
@@ -120,7 +127,7 @@ async function flushAsync() {
 
 test('#515-3(a): 共享会话 QQ 活跃轮重叠抖音 dispatch / B站 proactive 不覆盖活跃轮状态，排队轮启动时再切换', async () => {
 	const db = openDatabase();
-	const { gw, qqSent, dySent, beginCalls, followups } = makeGateway(db);
+	const { gw, qqSent, dySent, beginCalls, followups, modelSelections } = makeGateway(db);
 	db.exec('DELETE FROM douyin_inbox');
 	const { id: dyRowId } = seedInboxProcessing(db, DY_CH, '抖音来了');
 
@@ -149,6 +156,7 @@ test('#515-3(a): 共享会话 QQ 活跃轮重叠抖音 dispatch / B站 proactive
 	await flushAsync();
 
 	assert.equal(followups.length, 3);
+	assert.deepEqual(modelSelections, [{ provider: 'synthetic', model: 'owner-qq' }], '排队的不同通道不切换主通道模型');
 	// QQ 活跃期间绝不能被覆盖
 	const st = gw.turnState('sess-shared');
 	assert.equal(st.channelId, QQ_CH, '活跃 QQ 轮次 channelId 不得被抖音/主动开口覆盖');
