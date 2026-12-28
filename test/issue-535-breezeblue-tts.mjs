@@ -145,4 +145,22 @@ assert.equal(isBreezeBlueTts('https://api.siliconflow.cn/v1', 'FunAudioLLM/CosyV
 	console.log('ok 535-6 保存路由白名单接受 breezeblue 并回读成功');
 }
 
+// 桌面鱼定制：主人语音必须独立配置，不能向重定向地址披露语音文本或凭据。
+{
+	let seen;
+	const s = svc({ ownerQqOnly: true, ttsProvider: 'breezeblue',
+		ttsBaseURL: 'https://tts.example.com/v1', ttsApiKey: 'brz_fixture', ttsVoice: 'voc_fixture' },
+		async (url, init) => {
+			seen = { url, init };
+			return { ok: true, status: 200, arrayBuffer: async () => MP3, text: async () => '' };
+		});
+	assert.ok(await s.synthesize('测试语音'));
+	assert.equal(seen.init.redirect, 'error');
+	assert.equal(seen.url, 'https://tts.example.com/v1/text-to-speech/voc_fixture?output_format=mp3');
+	assert.deepEqual(JSON.parse(seen.init.body), { text: '测试语音' });
+	assert.equal(voiceConfig({ ownerQqOnly: true, ttsBaseURL: 'https://api.breeze.blue/v1' }, { apiKey: 'old' }).ttsBaseURL, '');
+	assert.equal(voiceConfig({ ownerQqOnly: true, ttsBaseURL: 'http://127.0.0.1:8080/v1', ttsProvider: 'breezeblue' }).ttsProvider, 'openai');
+	console.log('ok 535-owner 桌面鱼语音独立接口及禁止跳转');
+}
+
 console.log('✓ #535 全部通过');

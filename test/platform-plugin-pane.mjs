@@ -247,8 +247,8 @@ console.log('  ✓ ① 插件页：boolean 走 ui.Switch、接入开关即时保
 {
 	const mainSource = readFileSync(mainUrl, 'utf8');
 	// client-lint 钉着的两条原文必须还在
-	assert.match(mainSource, /\["channels", "平台", \[\["qq", "QQ"\], \["bili", "B站"\], \["douyin", "抖音"\], \["platform-catalog", "插件目录"\]\]\]/);
-	assert.match(mainSource, /const tabs = tab === "guide" \? \[\] : SUBTABS\[tab\] \?\? \[\]/);
+	assert.match(mainSource, /\["channels", "平台", \[\["local", "本地对话"\], \["qq", "QQ"\], \["bili", "B站"\], \["douyin", "抖音"\], \["platform-catalog", "插件目录"\]\]\]/);
+	assert.match(mainSource, /const tabs = visibleSubtabs\(tab, workspaceMenu\)/);
 	assert.match(mainSource, /const subtabs = tab === "channels" \?/);
 
 	function makeStorage() {
@@ -365,16 +365,16 @@ console.log('  ✓ ① 插件页：boolean 走 ui.Switch、接入开关即时保
 	// 装了插件：QQ | B站 | 抖音 | 群管理 | 插件目录
 	const withPlugin = await platformSubtabs([{ id: 'qq-group-admin', name: 'QQ 群管理', status: {}, configView: {}, configFields: [] }]);
 	// items 是在 vm 里造的数组（跨 realm 原型不同），比较一律走 JSON
-	assert.equal(JSON.stringify(withPlugin.names), JSON.stringify(['QQ', 'B站', '抖音', 'QQ 群管理', '插件目录']),
+	assert.equal(JSON.stringify(withPlugin.names), JSON.stringify(['本地对话', 'QQ', 'B站', '抖音', 'QQ 群管理', '插件目录']),
 		`已装插件应各占一格、名字取 adapter 的 name、插件目录永远最后，实际：${JSON.stringify(withPlugin.names)}`);
-	assert.equal(withPlugin.ids[3], 'ext-qq-group-admin', '插件子页签 id 用 ext- 前缀，跟静态 id 不撞车');
+	assert.equal(withPlugin.ids[4], 'ext-qq-group-admin', '插件子页签 id 用 ext- 前缀，跟静态 id 不撞车');
 	assert.equal(withPlugin.ids.at(-1), 'platform-catalog', '插件目录永远排最后');
 
 	// 一个都没装：子页签栏跟改动前逐项一致
 	const without = await platformSubtabs([]);
-	assert.equal(JSON.stringify(without.ids), JSON.stringify(['qq', 'bili', 'douyin', 'platform-catalog']),
+	assert.equal(JSON.stringify(without.ids), JSON.stringify(['local', 'qq', 'bili', 'douyin', 'platform-catalog']),
 		`没装任何平台插件时子页签栏必须与原来完全一致，实际：${JSON.stringify(without.ids)}`);
-	assert.equal(JSON.stringify(without.names), JSON.stringify(['QQ', 'B站', '抖音', '插件目录']));
+	assert.equal(JSON.stringify(without.names), JSON.stringify(['本地对话', 'QQ', 'B站', '抖音', '插件目录']));
 
 	// 位置记忆：记住 ext- 子页后重挂要能恢复；插件卸了要回落 qq
 	const rememberedStorage = makeStorage();
@@ -385,7 +385,7 @@ console.log('  ✓ ① 插件页：boolean 走 ui.Switch、接入开关即时保
 	assert.equal(restored.selected, 'ext-qq-group-admin', `记住的插件子页应能恢复，实际：${restored.selected}`);
 	const gone = await platformSubtabs([], rememberedStorage);
 	assert.equal(gone.selected, 'qq', `插件卸载后应回落 qq，实际：${gone.selected}`);
-	assert.equal(JSON.stringify(gone.ids), JSON.stringify(['qq', 'bili', 'douyin', 'platform-catalog']));
+	assert.equal(JSON.stringify(gone.ids), JSON.stringify(['local', 'qq', 'bili', 'douyin', 'platform-catalog']));
 	console.log('  ✓ ② 主面板：已装插件各占一格子页签、插件目录最后、没装时与原来一致；client-lint 两条断言仍成立');
 }
 
