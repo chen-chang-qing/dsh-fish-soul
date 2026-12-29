@@ -74,8 +74,45 @@ test('an omitted early image does not consume numbering on the next kept line',(
  assert.ok(r.lines[1].endsWith('kept【图1】')); assert.ok(!r.lines[0].includes('【图'));
 });
 test('a partially clipped backlog reference never becomes an image candidate',async()=>{
- const gw=gateway();const m=msg([[node(txt('edge'),image(1))]]);
- await gw.expandForwards(m);const marker=m.text.indexOf('【图1】');m.text='a'.repeat(2000-marker-2)+m.text;
- gw.pushBacklog(m);const r=gw.takeBacklog(m.channelId,new Set());
+ const gw=gateway();const probe=msg([[node(txt('edge'),image(1))]]);
+ await gw.expandForwards(probe);const marker=probe.text.indexOf('【图1】');
+ // Put the prefix into the inbound message before expansion, as the gateway does in production.
+ const m=msg([[node(txt('edge'),image(1))]],'a'.repeat(2000-marker-2)+FORWARD_MARK);
+ await gw.expandForwards(m);gw.pushBacklog(m);const r=gw.takeBacklog(m.channelId,new Set());
  assert.equal(r.images.length,0);assert.ok(!r.lines[0].endsWith('【图'));
+});
+
+import {normalizeMessageEvent} from '../lib/channels/onebot.js';
+function qqEvent(content, nickname='fixture') {
+ return normalizeMessageEvent({post_type:'message',message_type:'group',group_id:9001,user_id:10001,message_id:'normalized',sender:{nickname},message:content});
+}
+test('normalized ordinary user text and nickname lookalikes remain literal; ordinary backlog text is never remapped',()=>{
+ const gw=gateway(); const ordinary=qqEvent([txt('普通【图1】')],'【图1】');
+ gw.pushBacklog(ordinary); const a=gw.takeBacklog(ordinary.channelId,new Set());
+ assert.deepEqual(a.lines,['〔图1〕：普通〔图1〕']);
+ // A nonstandard OneBot segment is normalized via the existing unknown-message fallback.
+ const unknown=qqEvent([{type:'图1',data:{}}]); assert.equal(unknown.text,'【图1】');
+ gw.pushBacklog(unknown); const b=gw.takeBacklog(unknown.channelId,new Set());
+ assert.deepEqual(b.lines,['fixture：【图1】']); assert.deepEqual(b.images,[]);
+ // The backlog entry point must also preserve ordinary text from callers that already supply normalized content.
+ const plain=msg([],'普通【图1】');gw.pushBacklog(plain);
+ const c=gw.takeBacklog(plain.channelId,new Set());assert.deepEqual(c.lines,['fixture：普通【图1】']);
+});
+test('outer OneBot marker lookalike cannot rescue a clipped real forwarded image',async()=>{
+ const gw=gateway(); const m=qqEvent([{type:'图1',data:{}},txt('a'.repeat(1990)),{type:'forward',data:{content:[node(txt('late'),image(1))]}}],'【图1】');
+ assert.ok(m.text.startsWith('【图1】')); await gw.expandForwards(m); assert.equal(m.images.length,1); assert.ok(m.text.includes('late【图1】'));
+ gw.pushBacklog(m); const r=gw.takeBacklog(m.channelId,new Set());
+ assert.equal(r.images.length,0); assert.ok(r.lines[0].startsWith('〔图1〕：【图1】')); assert.ok(!r.lines[0].includes('候选'));
+});
+test('outer lookalike stays literal when the real forwarded candidate survives too',async()=>{
+ const gw=gateway();const m=qqEvent([{type:'图1',data:{}},{type:'forward',data:{content:[node(txt('real'),image(1))]}}]);
+ await gw.expandForwards(m);gw.pushBacklog(m);const r=gw.takeBacklog(m.channelId,new Set());
+ assert.equal(r.images.length,1);assert.ok(r.lines[0].startsWith('fixture：【图1】'));assert.ok(r.lines[0].includes('real【图1（候选）】'));
+});
+
+test('if earlier generated offsets no longer match text, do not infer a candidate from a lookalike elsewhere',async()=>{
+ const gw=gateway();const m=msg([[node(txt('edge'),image(1))]]);
+ await gw.expandForwards(m);m.text='modified 【图1】'+m.text;
+ gw.pushBacklog(m);const r=gw.takeBacklog(m.channelId,new Set());
+ assert.equal(r.images.length,0);assert.ok(r.lines[0].includes('modified 【图1】'));assert.ok(!r.lines[0].includes('候选'));
 });
