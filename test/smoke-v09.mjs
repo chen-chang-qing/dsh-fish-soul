@@ -73,7 +73,7 @@ export async function run(t) {
 			{ type: 'node', data: { nickname: '阿三', content: [{ type: 'image', data: {} }, { type: 'forward', data: { id: 'x' } }] } },
 			{ sender: { card: '小四' }, content: '火锅！' }
 		] }, { maxLines: 2 }).lines;
-		assert.deepEqual(fl, ['阿二：今晚吃啥', '阿三：【图片】【合并转发】', '……（后面还有 1 条）']);
+		assert.deepEqual(fl, ['阿二：今晚吃啥', '阿三：【图片未取得】【合并转发】', '……（后面还有 1 条）']);
 
 		const heat = new bh.GroupHeat();
 		const hc = bh.behaviorConfig({}).heat;
